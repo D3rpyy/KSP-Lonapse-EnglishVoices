@@ -1,0 +1,76 @@
+name: Release workflow
+
+# Builds LonapseEnglishVoices-<version>.zip and attaches it to the release, as the only file there, so CKAN always
+# takes the right zip. The voices are made in the Lonapse repo at the ref in LONAPSE_REF: fetch_runtime.sh downloads
+# the original voices, makes the int8 voices and checks every file against the pinned sha256, and pack_english.sh
+# zips them with README.md and the .version file of this repo.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to package and upload (for example v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Package and publish Lonapse - English Voices
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+
+    steps:
+      - name: Checkout this repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+          path: pack
+
+      - name: Check the version and read the Lonapse ref
+        run: |
+          TAG_VERSION="${TAG#v}"
+          AVC_VERSION="$(python3 -c 'import json,sys;v=json.load(open(sys.argv[1]))["VERSION"];print("%d.%d.%d"%(v["MAJOR"],v["MINOR"],v["PATCH"]))' pack/GameData/LonapseEnglishVoices/LonapseEnglishVoices.version)"
+          LONAPSE_REF="$(tr -d '[:space:]' < pack/LONAPSE_REF)"
+          echo "Tag:                          $TAG_VERSION"
+          echo "LonapseEnglishVoices.version: $AVC_VERSION"
+          echo "Lonapse ref:                  $LONAPSE_REF"
+          if [ -z "$TAG_VERSION" ] || [ "$AVC_VERSION" != "$TAG_VERSION" ]; then
+            echo "::error::Version mismatch. Set the version in LonapseEnglishVoices.version to the tag."
+            exit 1
+          fi
+          grep -q "^## $TAG_VERSION" pack/CHANGELOG.md || { echo "::error::CHANGELOG.md has no entry for $TAG_VERSION"; exit 1; }
+          [ -n "$LONAPSE_REF" ] || { echo "::error::LONAPSE_REF is empty"; exit 1; }
+          echo "VERSION=$TAG_VERSION" >> "$GITHUB_ENV"
+          echo "LONAPSE_REF=$LONAPSE_REF" >> "$GITHUB_ENV"
+
+      - name: Checkout Lonapse
+        uses: actions/checkout@v4
+        with:
+          repository: D3rpyy/KSP-Lonapse
+          ref: ${{ env.LONAPSE_REF }}
+          path: lonapse
+
+      - name: Set up Python for the voices
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Fetch and check the voices
+        working-directory: lonapse
+        run: |
+          python -m pip install --quiet -r runtime/requirements.txt
+          ./fetch_runtime.sh --python "$(command -v python)"
+
+      - name: Pack ZIP
+        run: lonapse/pack_english.sh "$VERSION" pack dist
+
+      - name: Upload the release ZIP
+        run: gh release upload "$TAG" "dist/LonapseEnglishVoices-$VERSION.zip" --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
